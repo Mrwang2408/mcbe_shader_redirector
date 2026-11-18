@@ -1,6 +1,7 @@
-fn get_mc_path() {
+fn setup_logging() {
     compile_error!("Target is not supported.");
 }
-fn hook() {
+
+fn setup_hooks() {
     compile_error!("Target is not supported.");
 }
