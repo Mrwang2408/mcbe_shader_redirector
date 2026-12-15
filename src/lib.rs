@@ -2,6 +2,8 @@ mod platform;
 
 use std::sync::LockResult;
 use std::time::Instant;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 // A quick startpoint for the library, mostly there because
 // unwinding up here is ub, + give a good panic message
@@ -12,7 +14,6 @@ ctor::declarative::ctor! {
   }
 }
 
-
 fn get_pkg_name() -> Option<String> {
     let data = std::fs::read("/proc/self/cmdline").ok()?;
     let name = data.split(|&b| b == 0 || b == b':').next()?;
@@ -22,21 +23,23 @@ fn get_pkg_name() -> Option<String> {
     Some(String::from_utf8_lossy(name).into_owned())
 }
 
+static PACK_ROOT: OnceLock<PathBuf> = OnceLock::new();
 
 // Make sure that ub cant happen when unwinding
 // and provide useful info
 fn safe_setup() {
     platform::setup_logging();
-
+    
     let Some(pkg) = get_pkg_name() else {
-        log::error!("Cannot determine package name");
+        log::error!("Cannot determine package name from /proc/self/cmdline");
         return;
     };
-    // let dir = format!("/data/data/{pkg}/cache/native_libs");
-    // if let Err(e) = fs::create_dir_all(&dir) {
-    //     error!("create_dir_all {dir:?} failed: {e}");
-    //     return;
-    // }
+    let dir = format!("/data/data/{pkg}/cache/materials");
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        log::error!("Cannot create dir {dir:?} {e}");
+        return;
+    }
+    let _ = PACK_ROOT.set(PathBuf::from(dir));
 
     std::panic::set_hook(Box::new(move |panic_info| {
         log::error!("Thread crashed: {}", panic_info);

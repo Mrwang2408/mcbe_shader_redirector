@@ -7,14 +7,11 @@ use std::{
     fs::File,
     io::{self, Read, Seek},
     os::unix::ffi::OsStrExt,
-    path::Path,
-    sync::{LazyLock, Mutex},
+    path::{Path, PathBuf},
+    sync::{LazyLock, Mutex, OnceLock},
 };
 
-// Fixed debug resource pack directory. Files here always replace the
-// matching vanilla assets, no enabled-pack check is performed.
-const PACK_ROOT: &str =
-    "/data/data/com.mojang.minecraftpe/games/com.mojang/resource_packs/vanilla_debug";
+use crate::PACK_ROOT;
 
 // This makes me feel wrong... but all we will do is compare the pointer
 // and the struct will be used in a mutex so i guess this is safe??
@@ -33,39 +30,33 @@ pub(crate) unsafe fn asset_open(
 ) -> *mut ndk_sys::AAsset {
     // This is where ub can happen, but we are merely a hook.
     let aasset = unsafe { ndk_sys::AAssetManager_open(man, fname, mode) };
+
+    let cache_dir = PACK_ROOT.get().unwrap();
+
     let c_str = unsafe { CStr::from_ptr(fname) };
-    let os_str = OsStr::from_bytes(c_str.to_bytes());
+    let raw_cstr = c_str.to_bytes();
+    let os_str = OsStr::from_bytes(raw_cstr);
     let c_path: &Path = Path::new(os_str);
 
     let stripped_path = c_path.strip_prefix("assets/").unwrap_or(c_path);
-
-    let replacement_list = [
-        ("gui/dist/hbui/", "hbui/"),
-        ("renderer/", "renderer/"),
-        ("resource_packs/vanilla/cameras", "vanilla_cameras/"),
-        ("skin_packs/persona", "custom_persona/"),
-    ];
-
-    for (prefix, repl) in replacement_list {
-        let Ok(rel) = stripped_path.strip_prefix(prefix) else {
-            continue;
-        };
-        let candidate = Path::new(PACK_ROOT).join(repl).join(rel);
-        let file = match File::open(&candidate) {
-            Ok(file) => file,
-            Err(err) => {
-                // log::info!("Cannot open replacement {:?}: {err}", candidate);
-                continue;
-            }
-        };
-
-        let mut lock = WANTED_ASSETS.lock().ignore_poison();
-        lock.insert(AAssetPtr(aasset), CowFile(file));
+    let Ok(rel_path) = stripped_path.strip_prefix("renderer/materials/") else {
         return aasset;
+    };
+    let Some(file_name) = rel_path.file_name().and_then(|n| n.to_str()) else {
+        return aasset;
+    };
+    if file_name.ends_with(".material.bin") {
+        let filepath = Path::new(cache_dir).join(rel_path);
+        let Ok(file) = File::open(&filepath) else {
+            return aasset;
+        };
+        let mut wanted_lock = WANTED_ASSETS.lock().ignore_poison();
+        wanted_lock.insert(AAssetPtr(aasset), CowFile(file));
+        // return aasset;
     }
-
     aasset
 }
+
 
 pub(crate) unsafe fn asset_seek64(
     aasset: *mut AAsset,
